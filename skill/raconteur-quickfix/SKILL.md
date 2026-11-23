@@ -63,28 +63,30 @@ HTTP server that passes it to the relay for one fixed worktree and socket:
 node <skill>/bridge.mjs <absolute worktree path> <socket> [port]   # default port 37206
 ```
 
-Run it in the background. It accepts only `POST /qf` with `{title, items}`; the worktree and
-socket come from its command line, never from the page. It answers the browser's
-Private Network Access preflight, which a page on a public origin needs before calling
-`127.0.0.1`. It stops with the session that started it; tell the user the command to start it
-again.
+Run it in the background. The worktree and socket come from its command line, never from the
+page. It stops with the session that started it; tell the user the command to start it again.
+From WSL it is reachable from a Windows browser too: WSL forwards the port.
 
-The page's button:
+It takes a list two ways:
+
+- **A link**, `GET /qf?list=<base64url of the list's JSON>`, opened in a new tab. Use this on a
+  claude.ai artifact: its sandboxed frame cannot `fetch` `127.0.0.1` (the request fails with
+  "Failed to fetch" before it leaves the browser), but it can open a link. The tab shows one
+  line ("Opened 6 locations in Neovim.") and closes itself where the browser allows. Any site
+  the user visits could open such a link too; the relay's worktree checks are what keep that
+  harmless.
+- **`POST /qf`** with the list as the JSON body, from a page served on the user's machine. It
+  answers the Private Network Access preflight.
+
+The link, built in the page:
 
 ```js
-async function openInNvim(list, status) {
-  try {
-    const res = await fetch("http://127.0.0.1:37206/qf", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ title: list.title, items: list.items }),
-    });
-    const out = await res.json();
-    status.textContent = out.ok ? `Opened ${out.count} locations in Neovim` : out.error;
-  } catch (e) {
-    status.textContent = `The bridge on 127.0.0.1:37206 is not reachable (${e.message})`;
-  }
+function nvimLink(list) {
+  const bytes = new TextEncoder().encode(JSON.stringify({ title: list.title, items: list.items }));
+  const b64 = btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return "http://127.0.0.1:37206/qf?list=" + b64;
 }
+// <a href="${nvimLink(list)}" target="_blank" rel="noopener">Open in Neovim</a>
 ```
 
 Where the lists live:
@@ -92,6 +94,4 @@ Where the lists live:
 - **A local page** (served from the worktree): keep them in a JSON file beside the page.
 - **A claude.ai artifact**: keep them in the artifact's database, one document per list in a
   collection such as `vim`, written by the agent after publishing; the page subscribes to the
-  collection once and shows a button for each list it finds. Whether claude.ai lets an
-  artifact call `127.0.0.1` is unverified; if the button reports the bridge unreachable while
-  `curl -X POST http://127.0.0.1:37206/qf` works, serve the page locally instead.
+  collection once and shows a link for each list it finds.
