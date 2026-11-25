@@ -1,7 +1,7 @@
-// Bridge from a web page to the quickfix relay: POST /qf with {title, items}, or a link to
+// Bridge from a web page to nvim_coord.py: POST /qf with {title, items}, or a link to
 // GET /qf?list=<base64url JSON>, loads the items into the Neovim of one worktree. The worktree
-// and the server are fixed when the bridge starts, so a page can only send locations, which the
-// relay checks.
+// and the server are fixed when the bridge starts, so a page can only send locations, and
+// nvim_coord.py --confine refuses any outside the worktree.
 //
 //   node bridge.mjs <worktree> <nvim server> [port]
 import { createServer } from "node:http";
@@ -9,7 +9,7 @@ import { spawn } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const RELAY = join(dirname(fileURLToPath(import.meta.url)), "quickfix.lua");
+const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "nvim_coord.py");
 const [worktreeArg, server, portArg] = process.argv.slice(2);
 if (!worktreeArg || !server) {
   console.error("usage: node bridge.mjs <worktree> <nvim server> [port]");
@@ -27,19 +27,37 @@ const HEADERS = {
   "Access-Control-Allow-Private-Network": "true",
 };
 
-function relay(request) {
+// The page's items as nvim_coord.py's `PATH:LINE: text` lines; a path holding a colon or a line
+// break could not be read back as one entry, so it is refused.
+function entryLines(items) {
+  if (!Array.isArray(items) || items.length === 0) return null;
+  const lines = [];
+  for (const item of items) {
+    const path = item?.path;
+    if (typeof path !== "string" || !path || /[:\r\n]/.test(path)) return null;
+    const lnum = Math.max(1, Math.floor(Number(item.lnum) || 1));
+    const text = typeof item.text === "string" ? item.text.replace(/\s+/g, " ").slice(0, 300) : "";
+    lines.push(`${path}:${lnum}: ${text}`);
+  }
+  return lines.join("\n") + "\n";
+}
+
+function relay(list) {
+  const lines = entryLines(list.items);
+  if (lines === null) {
+    return Promise.resolve({ ok: false, error: "items must be locations, each with a path." });
+  }
+  const title = typeof list.title === "string" ? list.title.slice(0, 200) : "locations";
+  const args = [SCRIPT, "--socket", server, "--worktree", worktree, "--confine", "qf", "--title", title];
   return new Promise((done) => {
-    const child = spawn("nvim", ["-l", RELAY]);
-    let out = "";
-    child.stdout.on("data", (chunk) => (out += chunk));
-    child.on("close", () => {
-      try {
-        done(JSON.parse(out));
-      } catch {
-        done({ ok: false, error: "The relay printed no result." });
-      }
+    const child = spawn("python3", args, { cwd: worktree });
+    let err = "";
+    child.stderr.on("data", (chunk) => (err += chunk));
+    child.on("close", (code) => {
+      if (code === 0) done({ ok: true, count: list.items.length });
+      else done({ ok: false, error: err.trim().split("\n").pop() || "nvim_coord.py failed." });
     });
-    child.stdin.end(JSON.stringify(request));
+    child.stdin.end(lines);
   });
 }
 
@@ -59,7 +77,7 @@ async function openFromLink(res, encoded) {
   let result;
   try {
     const body = JSON.parse(Buffer.from(encoded ?? "", "base64url").toString("utf8"));
-    result = await relay({ server, worktree, title: body.title, items: body.items });
+    result = await relay(body ?? {});
   } catch {
     result = { ok: false, error: "The link does not hold a list." };
   }
@@ -94,9 +112,9 @@ createServer((req, res) => {
     } catch {
       return reply(res, 400, { ok: false, error: "The body is not JSON." });
     }
-    const result = await relay({ server, worktree, title: body.title, items: body.items });
+    const result = await relay(body ?? {});
     reply(res, result.ok ? 200 : 400, result);
   });
 }).listen(port, "127.0.0.1", () => {
-  console.log(`quickfix bridge on http://127.0.0.1:${port}/qf -> ${server} in ${worktree}`);
+  console.log(`nvim bridge on http://127.0.0.1:${port}/qf -> ${server} in ${worktree}`);
 });
