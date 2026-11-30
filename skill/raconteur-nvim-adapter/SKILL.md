@@ -1,13 +1,21 @@
 ---
 name: raconteur-nvim-adapter
-description: Show the user code in their own Neovim instead of pasting it into the chat — open one file at a line, or load a titled quickfix list of the locations that together explain a piece of logic, through the Neovim listening on /tmp/<worktree>.sock; and give a web page (a local page or a claude.ai artifact) buttons that do the same through a local bridge. TRIGGER when the user asks to look at, see, open or be shown code ("show me where that happens", "open that function", "walk me through the code for X"), to see something "in vim" / "in Neovim", to "open the context" of a finding or review item, or wants a page with buttons that open code locations in Neovim.
+description: Show the user code in their own Neovim instead of pasting it into the chat — open one file at a line, or load a titled quickfix list of the locations that together explain a piece of logic, through the Neovim listening on /tmp/<worktree>.sock, or the default socket of a Neovim started without one; and give a web page (a local page or a claude.ai artifact) buttons that do the same through a local bridge. TRIGGER when the user asks to look at, see, open or be shown code ("show me where that happens", "open that function", "walk me through the code for X"), to see something "in vim" / "in Neovim", to "open the context" of a finding or review item, or wants a page with buttons that open code locations in Neovim.
 ---
 
 # Neovim adapter
 
-The user reads code in Neovim, started with `nvim --listen /tmp/<worktree>.sock`, where
-`<worktree>` is the worktree's directory name. When they ask to see code, put it in front of
-them there; the chat carries only the list of locations and one line on what each shows.
+The user reads code in Neovim, usually started with `nvim --listen /tmp/<worktree>.sock`,
+where `<worktree>` is the worktree's directory name. When they ask to see code, put it in front
+of them there; the chat carries only the list of locations and one line on what each shows.
+
+A Neovim started without `--listen` still listens on a default socket,
+`$XDG_RUNTIME_DIR/nvim.<pid>.0` (or `/tmp/nvim.$USER/*/nvim.<pid>.0`), so it never needs a
+restart. The script picks the socket in this order:
+
+1. `--socket`, when given.
+2. `/tmp/<worktree>.sock`, when Neovim listens there.
+3. The default socket of the one running Neovim whose current directory is in the worktree.
 
 `<skill>` is this skill's base directory. It needs `python3`, `nvim` (0.10 or newer) and `git`
 on the PATH, and `node` for the bridge.
@@ -17,7 +25,8 @@ on the PATH, and `node` for the bridge.
 Run `nvim_coord.py` from inside the worktree, so it finds the socket and the worktree:
 
 ```bash
-python3 <skill>/nvim_coord.py ping                     # prints Neovim's current directory
+python3 <skill>/nvim_coord.py ping                     # prints the socket and Neovim's directory
+python3 <skill>/nvim_coord.py sessions                 # PID, socket, open file of each default-socket Neovim
 python3 <skill>/nvim_coord.py open PATH LINE           # open PATH at LINE, centred
 python3 <skill>/nvim_coord.py qf --title "TITLE" <<'EOF'
 PATH:LINE: what this location shows
@@ -90,9 +99,12 @@ Where the lists live:
 
 ## When it fails
 
-- **No socket:** tell the user Neovim isn't listening for this worktree and give the
-  `nvim --listen /tmp/<worktree>.sock` command; meanwhile list the locations as `path:line` in
-  the chat.
+- **No Neovim on either kind of socket:** give the user the `nvim --listen /tmp/<worktree>.sock` command;
+  meanwhile list the locations as `path:line` in the chat.
+- **No single session matches** (none or several are working in the worktree): the script
+  exits with a table of PID, socket and open file. Show the user the PIDs and open files and
+  ask which Neovim to use, then rerun with `--socket` set to that session's socket. Pass the
+  same socket to the bridge.
 - **"Neovim refused: ... E37":** the user's current buffer has unsaved changes and `hidden` is
   off. Say so; never write or discard their buffer.
 
