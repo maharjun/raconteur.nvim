@@ -18,11 +18,13 @@ this order:
 2. `/tmp/<worktree>.sock`, when Neovim listens there.
 3. The socket of the one running Neovim whose current directory is in the worktree. Running
    sessions come from the `--listen` path on each Neovim's command line, and from the sockets
-   Neovim generates in its run directory (`$XDG_RUNTIME_DIR`, or `/tmp/nvim.$USER/*`):
+   Neovim generates in its run directory (`$XDG_RUNTIME_DIR`, else `$TMPDIR/nvim.$USER/*`,
+   which is the one on macOS):
    `nvim.<pid>.0` when started without `--listen`, `<name>.<pid>.<n>` for `--listen <name>`.
 
-`<skill>` is this skill's base directory. It needs `python3`, `nvim` (0.10 or newer) and `git`
-on the PATH, and `node` for the bridge.
+`<skill>` is this skill's base directory. It runs on Linux (including WSL) and macOS, and needs
+`python3` (3.9 or newer, so macOS's own works), `nvim` (0.10 or newer), `git` and `ps` on the
+PATH, `lsof` on macOS, and `node` for the bridge.
 
 ## Commands
 

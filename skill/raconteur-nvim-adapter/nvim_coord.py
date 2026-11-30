@@ -92,37 +92,49 @@ class Session:
     file: str
 
 
-def nvim_argv(pid: str) -> list[str] | None:
-    """The command line of process `pid` if it is a running Neovim."""
-    try:
-        argv = Path("/proc", pid, "cmdline").read_bytes().decode().split("\0")
-    except (OSError, UnicodeDecodeError):
-        return None
-    return argv if Path(argv[0]).name == "nvim" else None
-
-
-def listen_addresses() -> list[str]:
-    """The `--listen` path or host:port on each running Neovim's command line."""
-    found: list[str] = []
-    for proc in Path("/proc").iterdir():
-        argv = nvim_argv(proc.name) if proc.name.isdigit() else None
-        if argv is None:
-            continue
-        for flag, value in zip(argv, argv[1:]):
-            if flag != "--listen":
-                continue
-            if TCP_ADDRESS.match(value):
-                found.append(value)
-            elif "/" in value:
-                try:
-                    found.append(str((proc / "cwd").resolve() / value))
-                except OSError:
-                    continue
+def running_nvims() -> dict[str, list[str]]:
+    """Each running Neovim's PID and command line, split on spaces, from `ps`."""
+    listing = subprocess.run(
+        ["ps", "-A", "-ww", "-o", "pid=,args="], capture_output=True, text=True, check=True
+    ).stdout
+    found: dict[str, list[str]] = {}
+    for line in listing.splitlines():
+        pid, _, args = line.strip().partition(" ")
+        argv = args.split()
+        if argv and Path(argv[0]).name == "nvim":
+            found[pid] = argv
     return found
 
 
-def generated_sockets() -> list[str]:
+def process_cwd(pid: str) -> Path | None:
+    proc = Path("/proc", pid, "cwd")
+    if proc.exists():
+        return proc.resolve()
+    # macOS has no /proc.
+    result = subprocess.run(
+        ["lsof", "-a", "-p", pid, "-d", "cwd", "-Fn"], capture_output=True, text=True
+    )
+    names = [line[1:] for line in result.stdout.splitlines() if line.startswith("n")]
+    return Path(names[0]) if names else None
+
+
+def listen_addresses(nvims: dict[str, list[str]]) -> list[str]:
+    """The `--listen` path or host:port on each running Neovim's command line."""
+    found: list[str] = []
+    for pid, argv in nvims.items():
+        for flag, value in zip(argv, argv[1:]):
+            if flag != "--listen":
+                continue
+            if TCP_ADDRESS.match(value) or value.startswith("/"):
+                found.append(value)
+            elif "/" in value and (cwd := process_cwd(pid)) is not None:
+                found.append(str(cwd / value))
+    return found
+
+
+def generated_sockets(nvims: dict[str, list[str]]) -> list[str]:
     """Sockets Neovim generates in its run directory, `<name>.<pid>.<n>`, of running Neovims."""
+    # The run directory is $XDG_RUNTIME_DIR, else $TMPDIR/nvim.$USER/<random> (always on macOS).
     runtime = os.environ.get("XDG_RUNTIME_DIR")
     candidates = list(Path(runtime).glob("*.*.*")) if runtime else []
     candidates += Path(tempfile.gettempdir(), f"nvim.{getpass.getuser()}").glob("*/*.*.*")
@@ -130,7 +142,7 @@ def generated_sockets() -> list[str]:
     for candidate in candidates:
         match = GENERATED_SOCKET.match(candidate.name)
         # A killed Neovim leaves its socket file behind.
-        if match is not None and nvim_argv(match["pid"]) is not None:
+        if match is not None and match["pid"] in nvims:
             found.append(str(candidate))
     return found
 
@@ -138,7 +150,8 @@ def generated_sockets() -> list[str]:
 def sessions() -> list[Session]:
     """One entry per running Neovim, whichever of its sockets answered first."""
     found: dict[int, Session] = {}
-    for socket in dict.fromkeys(listen_addresses() + generated_sockets()):
+    nvims = running_nvims()
+    for socket in dict.fromkeys(listen_addresses(nvims) + generated_sockets(nvims)):
         if TCP_ADDRESS.match(socket) is None and not Path(socket).is_socket():
             continue
         try:
@@ -250,18 +263,18 @@ def main() -> None:
         raise SystemExit(f"{args.worktree or Path.cwd()} is not inside a git worktree.")
     socket: str = args.socket or find_socket(worktree)
     confine = worktree if args.confine else None
-    match args.command:
-        case "ping":
-            print(f"{socket}\t{remote_expr(socket, 'getcwd()')}")
-        case "open":
-            path = resolve(args.file, confine)
-            check_worktree(socket, worktree)
-            run_request(socket, {"kind": "open", "path": path, "line": max(1, args.line)})
-        case "qf":
-            items = parse_entries(sys.stdin.readlines(), confine)
-            check_worktree(socket, worktree)
-            run_request(socket, {"kind": "qf", "title": args.title, "items": items})
-            print(f"Loaded {len(items)} locations.")
+    # if/elif, not match: macOS ships Python 3.9.
+    if args.command == "ping":
+        print(f"{socket}\t{remote_expr(socket, 'getcwd()')}")
+    elif args.command == "open":
+        path = resolve(args.file, confine)
+        check_worktree(socket, worktree)
+        run_request(socket, {"kind": "open", "path": path, "line": max(1, args.line)})
+    elif args.command == "qf":
+        items = parse_entries(sys.stdin.readlines(), confine)
+        check_worktree(socket, worktree)
+        run_request(socket, {"kind": "qf", "title": args.title, "items": items})
+        print(f"Loaded {len(items)} locations.")
 
 
 if __name__ == "__main__":
