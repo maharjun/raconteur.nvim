@@ -55,6 +55,14 @@ function M.attach(bufnr)
   bufnr = bufnr or vim.api.nvim_get_current_buf()
   if M.state[bufnr] then return end
 
+  -- The FileType autocmd defers attach via vim.schedule, so the buffer may
+  -- be gone by now (e.g. LSP hover floats churn through short-lived
+  -- markdown buffers).  Scratch buffers (buftype ~= "") are never real
+  -- walkthrough files, so skip them too.
+  if not vim.api.nvim_buf_is_valid(bufnr) or vim.bo[bufnr].buftype ~= "" then
+    return
+  end
+
   -- Quick check: does this buffer have any raconteur code blocks?
   local blocks = parser.parse(bufnr)
   if #blocks == 0 then return end
@@ -83,10 +91,30 @@ function M.attach(bufnr)
     diffview.open_diff(bufnr, M.state[bufnr], diffview.diff_target, "DiffviewOpen " .. diffview.diff_target)
   end, { buffer = bufnr, silent = true, desc = "Raconteur: diff with custom target" })
 
-  -- Strip rendered content before writing so only the original markdown
-  -- (with empty fence bodies) hits disk.  Re-render afterwards.
   local augroup = vim.api.nvim_create_augroup("raconteur_buf_" .. bufnr, { clear = true })
 
+  vim.api.nvim_create_autocmd("BufReadPost", {
+    group    = augroup,
+    buffer   = bufnr,
+    callback = function()
+      local st = M.state[bufnr]
+      if not st or not st.rendered then return end
+
+      -- :edit (and external-file reloads) replaces the buffer contents.
+      -- The old extmarks no longer describe those contents: discard them
+      -- without restoring old fence bodies over the freshly read document.
+      vim.api.nvim_buf_clear_namespace(bufnr, renderer.namespace(), 0, -1)
+      M.state[bufnr] = { rendered = false, blocks = nil }
+      vim.bo[bufnr].modifiable = true
+      M._clear_keymaps(bufnr)
+      if #parser.parse(bufnr) > 0 then
+        M.render(bufnr)
+      end
+    end,
+  })
+
+  -- Strip rendered content before writing so only the original markdown
+  -- hits disk.  Re-render afterwards.
   vim.api.nvim_create_autocmd("BufWritePre", {
     group    = augroup,
     buffer   = bufnr,
@@ -136,6 +164,9 @@ end
 --- @param bufnr? integer
 function M.render(bufnr)
   bufnr = bufnr or vim.api.nvim_get_current_buf()
+  -- Explicit commands also need the reload/write lifecycle handlers,
+  -- including when automatic attachment is disabled.
+  M.attach(bufnr)
 
   if M.state[bufnr] and M.state[bufnr].rendered then
     M.clear(bufnr)

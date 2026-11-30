@@ -1,3 +1,16 @@
+# Reload regression checks
+
+From the repository root, run:
+
+```sh
+nvim --headless -u NONE -i NONE -n -l test/reload.lua
+```
+
+This checks repeated `:e` in view mode, toggling after reload, changed
+markdown and source files, writing after reload, pre-filled fence bodies,
+and removing all references. It also exercises explicit rendering with
+automatic attachment disabled.
+
 # Testing DiffView Integration
 
 This directory contains a fixture file and a walkthrough doc for testing
