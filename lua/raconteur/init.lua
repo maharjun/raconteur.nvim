@@ -70,7 +70,10 @@ function M.attach(bufnr)
     diffview.open_diff(bufnr, M.state[bufnr], "", "DiffviewOpen")
   end, { buffer = bufnr, silent = true, desc = "Raconteur: diff (working tree)" })
   vim.keymap.set("n", km.diff_main, function()
-    diffview.open_diff(bufnr, M.state[bufnr], "origin/main...HEAD", "DiffviewOpen origin/main...HEAD")
+    local rev = config.get().diff_main_rev
+    if type(rev) == "function" then rev = rev() end
+    if not rev then return end
+    diffview.open_diff(bufnr, M.state[bufnr], rev, "DiffviewOpen " .. rev)
   end, { buffer = bufnr, silent = true, desc = "Raconteur: diff against main" })
   vim.keymap.set("n", km.diff_target, function()
     if not diffview.diff_target then

@@ -15,6 +15,10 @@ local defaults = {
     diff_target = "<leader>gt", -- DiffView: diff with custom target (set via :RaconteurDiffTarget)
   },
 
+  -- Rev args for the diff_main keymap: a string passed to DiffviewOpen,
+  -- or a function returning one (return nil to abort the diff).
+  diff_main_rev = "origin/main...HEAD",
+
   -- Show "file:start-end" as virtual text on the opening fence line.
   show_source_path = true,
 
