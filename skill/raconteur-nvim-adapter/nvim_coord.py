@@ -4,16 +4,19 @@
     nvim_coord.py ping                      print Neovim's current directory
     nvim_coord.py open FILE [LINE]          open FILE at LINE in the user's window
     nvim_coord.py qf --title T < entries    load a quickfix list and jump to the first entry
-    nvim_coord.py sessions                  list Neovim sessions started without --listen
+    nvim_coord.py sessions                  list the running Neovim sessions
 
 Entries on stdin are one per line, `PATH:LINE: text`; relative paths resolve against the
 current directory. The worktree is the git toplevel of the current directory, or --worktree.
 
 The socket is --socket if given, else /tmp/<worktree>.sock (<worktree> is the worktree's
-basename) if Neovim listens there, else the default socket of the one Neovim started without
---listen whose current directory is in the worktree. When no single session matches, it exits
-listing every running session's PID, socket and open file so the user can pick one for
---socket; `sessions` prints the same list.
+basename) if Neovim listens there, else the socket of the one running Neovim whose current
+directory is in the worktree. Running sessions are found from the `--listen` path on each
+Neovim's command line, and from the sockets Neovim generates in its run directory: the default
+`nvim.<pid>.0` of a Neovim started without `--listen`, and `<name>.<pid>.<n>` for a
+`--listen <name>` without a slash.
+When no single session matches, it exits listing every running session's PID, socket and open
+file so the user can pick one for --socket; `sessions` prints the same list.
 
 Neovim must be working inside the worktree, so a list never opens in a session on another
 checkout. With --confine, every file must also lie inside it.
@@ -34,7 +37,7 @@ from pathlib import Path
 
 ENTRY = re.compile(r"^(?P<path>[^:]+):(?P<line>\d+):\s?(?P<text>.*)$")
 TCP_ADDRESS = re.compile(r"^[\w.-]+:\d+$")
-DEFAULT_SOCKET = re.compile(r"^nvim\.(?P<pid>\d+)\.0$")
+GENERATED_SOCKET = re.compile(r"^.+\.(?P<pid>\d+)\.\d+$")
 
 # Run inside Neovim via luaeval(dofile(...)); returns "ok" or the error text.
 LUA_TEMPLATE = """
@@ -89,32 +92,63 @@ class Session:
     file: str
 
 
-def default_sockets() -> list[tuple[int, Path]]:
-    """Sockets Neovim opens when started without --listen, whose process is still running."""
-    runtime = os.environ.get("XDG_RUNTIME_DIR")
-    candidates = list(Path(runtime).glob("nvim.*.0")) if runtime else []
-    candidates += Path(tempfile.gettempdir(), f"nvim.{getpass.getuser()}").glob("*/nvim.*.0")
-    found: list[tuple[int, Path]] = []
-    for candidate in candidates:
-        match = DEFAULT_SOCKET.match(candidate.name)
-        # A killed Neovim leaves its socket file behind.
-        if match is None or not candidate.is_socket() or not Path("/proc", match["pid"]).exists():
+def nvim_argv(pid: str) -> list[str] | None:
+    """The command line of process `pid` if it is a running Neovim."""
+    try:
+        argv = Path("/proc", pid, "cmdline").read_bytes().decode().split("\0")
+    except (OSError, UnicodeDecodeError):
+        return None
+    return argv if Path(argv[0]).name == "nvim" else None
+
+
+def listen_addresses() -> list[str]:
+    """The `--listen` path or host:port on each running Neovim's command line."""
+    found: list[str] = []
+    for proc in Path("/proc").iterdir():
+        argv = nvim_argv(proc.name) if proc.name.isdigit() else None
+        if argv is None:
             continue
-        found.append((int(match["pid"]), candidate))
-    return sorted(found)
+        for flag, value in zip(argv, argv[1:]):
+            if flag != "--listen":
+                continue
+            if TCP_ADDRESS.match(value):
+                found.append(value)
+            elif "/" in value:
+                try:
+                    found.append(str((proc / "cwd").resolve() / value))
+                except OSError:
+                    continue
+    return found
+
+
+def generated_sockets() -> list[str]:
+    """Sockets Neovim generates in its run directory, `<name>.<pid>.<n>`, of running Neovims."""
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    candidates = list(Path(runtime).glob("*.*.*")) if runtime else []
+    candidates += Path(tempfile.gettempdir(), f"nvim.{getpass.getuser()}").glob("*/*.*.*")
+    found: list[str] = []
+    for candidate in candidates:
+        match = GENERATED_SOCKET.match(candidate.name)
+        # A killed Neovim leaves its socket file behind.
+        if match is not None and nvim_argv(match["pid"]) is not None:
+            found.append(str(candidate))
+    return found
 
 
 def sessions() -> list[Session]:
-    found: list[Session] = []
-    for pid, socket in default_sockets():
+    """One entry per running Neovim, whichever of its sockets answered first."""
+    found: dict[int, Session] = {}
+    for socket in dict.fromkeys(listen_addresses() + generated_sockets()):
+        if TCP_ADDRESS.match(socket) is None and not Path(socket).is_socket():
+            continue
         try:
-            cwd, file = json.loads(
-                remote_expr(str(socket), "json_encode([getcwd(), expand('%:p')])")
+            pid, cwd, file = json.loads(
+                remote_expr(socket, "json_encode([getpid(), getcwd(), expand('%:p')])")
             )
         except (subprocess.SubprocessError, ValueError):
             continue
-        found.append(Session(pid, str(socket), Path(cwd), file or "[No Name]"))
-    return found
+        found.setdefault(pid, Session(pid, socket, Path(cwd), file or "[No Name]"))
+    return sorted(found.values(), key=lambda s: s.pid)
 
 
 def session_table(found: list[Session]) -> str:
@@ -128,8 +162,7 @@ def find_socket(worktree: Path) -> str:
     found = sessions()
     if not found:
         raise SystemExit(
-            f"No Neovim listens on {named} or a default socket. "
-            f"Start Neovim with `nvim --listen {named}`."
+            f"No running Neovim found. Start one with `nvim --listen {named}`."
         )
     matching = [s for s in found if toplevel(s.cwd) == worktree]
     if len(matching) == 1:
